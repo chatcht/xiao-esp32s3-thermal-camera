@@ -1,0 +1,133 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>XIAO · Dual camera</title>
+<style>
+body{background:#101119;color:#faf8ff;font:16px system-ui;margin:4vh auto;width:min(94vw,142vh,1680px)}
+header,footer,section{display:flex;align-items:center;justify-content:space-between;gap:12px}
+small{color:#aeb4c9;letter-spacing:2px}h1{margin:5px 0 15px;font-size:26px}
+strong{color:#8af1cc}canvas{width:100%;border-radius:12px;cursor:crosshair;display:block;background:#222432}
+i{height:9px;border-radius:6px;flex:1}section{margin:16px 0;font-variant-numeric:tabular-nums}
+footer{flex-wrap:wrap;color:#ced1e1}input{accent-color:#ff8547}
+
+main{display:grid;grid-template-columns:1.55fr 1fr;gap:2vw}
+article{min-width:0}#rgb{width:100%;aspect-ratio:4/3;border-radius:12px;background:#222432;display:block}
+button{border:1px solid #444657;background:#222432;color:white;border-radius:8px;padding:8px 16px;cursor:pointer}
+@media(max-width:720px){main{grid-template-columns:1fr}h1{font-size:20px}small{font-size:10px}}
+#map{width:56.25%;margin:auto}
+
+#stage{position:relative;overflow:hidden;border-radius:12px;touch-action:none;cursor:move}
+#stage canvas{pointer-events:none;border-radius:0}
+#heat{position:absolute;background:transparent}
+section{flex-wrap:wrap}label{display:flex;align-items:center;gap:6px}
+input[type=range]{width:110px}
+#reading{position:absolute;bottom:10px;left:10px;padding:5px 10px;background:#101119cc;border-radius:6px;pointer-events:none}
+#reading:empty{display:none}
+details{padding:12px;background:#1b1d28;border-radius:10px}summary{cursor:pointer}
+</style>
+<main><article><header><div><small>XIAO ESP32-S3 &nbsp; / &nbsp; 320 × 240</small><h1>Thermal overlay</h1></div><strong id=videoState>Connecting…</strong></header>
+<div id=stage><canvas width=320 height=240 id=rgb></canvas><canvas id=heat width=12 height=16></canvas><output id=reading></output></div>
+<section><label><input type=checkbox id=enabled checked> Overlay</label><label>Opacity <input type=range id=alpha value=48><output id=pct></output></label><button id=resetFit>Center &amp; reset</button></section>
+<details open><summary>Alignment · drag the heatmap over the video</summary>
+<section><label>Width <input type=range min=20 max=220 id=wide value=100></label><label>Height <input type=range min=20 max=240 id=tall value=100></label></section>
+<section><label><input type=checkbox id=mirror> Mirror</label><button id=rotate>Rotate 180°</button></section></details></article><article>
+<header><div><small>MLX90641 &nbsp; / &nbsp; 12 × 16</small><h1>Thermal camera</h1></div><strong id=state>Connecting…</strong></header>
+<canvas id=map width=12 height=16></canvas>
+<section><span id=low>—</span><i id=bar></i><span id=high>—</span></section>
+<footer><output id=spot>Hover to measure</output><label><input type=checkbox id=sharp> Pixel view</label><label><input type=checkbox id=flip> Mirror</label><label><input type=checkbox id=fahr> °F</label></footer>
+</article></main><script>
+const rgbCanvas=document.getElementById('rgb'),screenCtx=rgbCanvas.getContext('2d')
+const heatCtx=heat.getContext('2d')
+let dx=0,dy=0,turned=false,drag=null,point=null
+const controls=[enabled,alpha,wide,tall,mirror,flip,sharp,fahr]
+const key='xiao-fit-v1'
+try{
+ const settings=JSON.parse(localStorage.getItem(key))
+ if(settings){
+  ;({dx,dy,turned}=settings)
+  for(const el of controls)el[el.type==='checkbox'?'checked':'value']=settings[el.id]
+ }
+}catch{}
+function save(){
+ const settings={dx,dy,turned}
+ for(const el of controls)settings[el.id]=el.type==='checkbox'?el.checked:el.value
+ try{localStorage.setItem(key,JSON.stringify(settings))}catch{}
+}
+function fit(){
+ heat.style.width=wide.value+'%'
+ heat.style.height=tall.value+'%'
+ heat.style.left=(50-wide.value/2+dx)+'%'
+ heat.style.top=(50-tall.value/2+dy)+'%'
+ heat.style.opacity=enabled.checked?alpha.value/100:0
+ heat.style.imageRendering=sharp.checked?'pixelated':'auto'
+ pct.textContent=alpha.value+'%'
+ orient()
+ measure()
+}
+function measure(){
+ reading.textContent=''
+ if(!point||!a||!enabled.checked||!+alpha.value)return
+ const r=heat.getBoundingClientRect()
+ const x=Math.floor((point[0]-r.left)*12/r.width),y=Math.floor((point[1]-r.top)*16/r.height)
+ if(x>=0&&x<12&&y>=0&&y<16)reading.textContent=temp(a[(flip.checked?11-x:x)*16+15-y])
+}
+stage.onpointerdown=e=>{
+ if(!enabled.checked)return
+ stage.setPointerCapture(e.pointerId)
+ drag=[e.clientX,e.clientY,dx,dy]
+}
+stage.onpointermove=e=>{
+ point=[e.clientX,e.clientY]
+ if(drag){
+  dx=Math.max(-50,Math.min(50,drag[2]+100*(e.clientX-drag[0])/stage.clientWidth))
+  dy=Math.max(-50,Math.min(50,drag[3]+100*(e.clientY-drag[1])/stage.clientHeight))
+  fit()
+ }
+ measure()
+}
+stage.onlostpointercapture=()=>{drag=null;save()}
+stage.onpointerleave=()=>{point=null;measure()}
+resetFit.onclick=()=>{dx=dy=0;wide.value=tall.value=100;enabled.checked=true;alpha.value=48;fit();save()}
+for(const el of controls)el.oninput=()=>{fit();draw();save()}
+function orient(){rgbCanvas.style.transform='scaleX('+(mirror.checked?-1:1)+') rotate('+(turned?180:0)+'deg)'}
+mirror.onchange=orient
+rotate.onclick=()=>{turned=!turned;orient();save()}
+async function videoTick(){
+ try{
+ const r=await fetch('/visible.jpg')
+ if(!r.ok)throw Error()
+ const pic=await createImageBitmap(await r.blob())
+ screenCtx.drawImage(pic,0,0);pic.close()
+ videoState.textContent='● Live'
+ }catch{videoState.textContent='Waiting for camera';screenCtx.clearRect(0,0,320,240)}
+ setTimeout(videoTick,110)
+}
+videoTick()
+
+const ctx=map.getContext('2d'),colors=['#100e38','#482084','#a32779','#ee5238','#ffac34','#fffbb9']
+bar.style.background='linear-gradient(to right,'+colors.join(',')+')'
+let a,idx=-1
+const temp=x=>(fahr.checked?x*1.8+32:x).toFixed(1)+(fahr.checked?' °F':' °C')
+function draw(){
+ if(!a)return
+ let l=Math.min(...a),h=Math.max(...a)
+ low.textContent=temp(l);high.textContent=temp(h)
+ map.style.imageRendering=sharp.checked?'pixelated':'auto'
+ a.forEach((v,j)=>{
+ let p=(v-l)/Math.max(h-l,.01)*5,k=Math.min(4,Math.floor(p))
+ let rgb=[1,3,5].map(i=>{let f=n=>parseInt(colors[n].slice(i,i+2),16);return Math.round(f(k)*(1-p+k)+f(k+1)*(p-k))})
+ ctx.fillStyle='rgb('+rgb.join(',')+')'
+ ctx.fillRect(flip.checked?11-(j>>4):j>>4,15-j%16,1,1)
+ })
+ heatCtx.drawImage(map,0,0);measure()
+ spot.textContent=idx<0?'Hover to measure':'Spot  '+temp(a[(flip.checked?11-idx%12:idx%12)*16+15-Math.floor(idx/12)])
+}
+map.onpointermove=e=>{idx=Math.min(11,Math.floor(e.offsetX/map.getBoundingClientRect().width*12))+12*Math.min(15,Math.floor(e.offsetY/map.getBoundingClientRect().height*16));draw()}
+map.onpointerleave=()=>{idx=-1;draw()}
+document.onchange=draw
+async function tick(){
+ try{a=await (await fetch('/frame')).json()}catch{a=null}
+ if(a){state.textContent='● Live';draw()}
+ else{state.textContent='Waiting for camera';ctx.clearRect(0,0,12,16);heatCtx.clearRect(0,0,12,16);measure();low.textContent=high.textContent=spot.textContent='—'}
+ setTimeout(tick,120)
+}
+fit()
+tick()
+</script>
